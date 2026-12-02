@@ -80,6 +80,9 @@ export const readChunks = query({
     handler: async (ctx, { uploadId, from }) => {
         const upload = await ctx.db.get(uploadId);
         if (!upload || upload.received !== upload.chunkCount) return null;
+        // Project deletion can take several batches. Hide every claimed upload
+        // as soon as its project is removed, including those awaiting cleanup.
+        if (upload.snippetId && !await ctx.db.get(upload.snippetId)) return null;
 
         const chunks: string[] = [];
         let bytes = 0;

@@ -1,4 +1,5 @@
-import { mutation, query, type QueryCtx } from "./_generated/server";
+import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { ConvexError, v, type Infer } from "convex/values";
 import { claimUpload, releaseUpload } from "./uploads";
@@ -137,37 +138,53 @@ export const exists = query({
     },
 });
 
+// Inline files can be close to 1 MiB each. Limit reads per transaction and
+// continue by immutable snippet id so a reused public URL is safe.
+const FILE_DELETE_BATCH = 8;
+const UPLOAD_DELETE_BATCH = 64;
+
+async function deleteProjectData(ctx: MutationCtx, snippetId: Id<"snippets">) {
+    const files = await ctx.db.query("snippetFiles")
+        .withIndex("by_snippetId", q => q.eq("snippetId", snippetId))
+        .take(FILE_DELETE_BATCH);
+    for (const file of files) await ctx.db.delete(file._id);
+
+    // Use upload ownership so even an upload missing its file row is removed.
+    const uploads = await ctx.db.query("uploads")
+        .withIndex("by_snippetId", q => q.eq("snippetId", snippetId))
+        .take(UPLOAD_DELETE_BATCH);
+    for (const upload of uploads) {
+        await ctx.db.delete(upload._id);
+        await releaseUpload(ctx, upload._id);
+    }
+    if (files.length === FILE_DELETE_BATCH || uploads.length === UPLOAD_DELETE_BATCH) {
+        await ctx.scheduler.runAfter(0, internal.snippets.continueDeletion, { snippetId });
+    }
+}
+
+export const continueDeletion = internalMutation({
+    args: { snippetId: v.id("snippets") },
+    handler: async (ctx, { snippetId }) => deleteProjectData(ctx, snippetId),
+});
+
 export const removeByShortId = mutation({
     args: { shortId: v.string() },
     handler: async (ctx, args) => {
-        let snippetId = null;
-
         const site = await ctx.db.query("sites")
             .withIndex("by_customId", q => q.eq("customId", args.shortId))
             .first();
 
-        if (site) {
-            snippetId = site.snippetId;
-            await ctx.db.delete(site._id);
-        } else {
-            const snippet = await ctx.db.query("snippets")
+        const snippet = site
+            ? await ctx.db.get(site.snippetId)
+            : await ctx.db.query("snippets")
                 .withIndex("by_shortId", q => q.eq("shortId", args.shortId))
                 .first();
-            if (snippet) snippetId = snippet._id;
-        }
-
-        if (snippetId) {
-            const storedFiles = await ctx.db.query("snippetFiles")
-                .withIndex("by_snippetId", q => q.eq("snippetId", snippetId))
-                .collect();
-            for (const file of storedFiles) {
-                await ctx.db.delete(file._id);
-                if (file.uploadId) await releaseUpload(ctx, file.uploadId);
-            }
-            await ctx.db.delete(snippetId);
-            return true;
-        }
-        return false;
+        const snippetId = site?.snippetId ?? snippet?._id;
+        if (!snippetId) return false;
+        if (site) await ctx.db.delete(site._id);
+        if (snippet) await ctx.db.delete(snippet._id);
+        await deleteProjectData(ctx, snippetId);
+        return true;
     },
 });
 
