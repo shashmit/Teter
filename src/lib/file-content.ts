@@ -120,6 +120,8 @@ export function getFileSize(file: StoredFileContent): number {
 
 export function formatFileSize(size: number): string {
   if (size < 1024) return `${size} B`;
-  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
-  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+  // "100 MB", not "100.0 MB".
+  const oneDecimal = (value: number) => value.toFixed(1).replace(/\.0$/, '');
+  if (size < 1024 * 1024) return `${oneDecimal(size / 1024)} KB`;
+  return `${oneDecimal(size / (1024 * 1024))} MB`;
 }
