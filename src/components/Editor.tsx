@@ -1579,7 +1579,7 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
                 </button>
               )}
             </div>
-            <p className="selection-hint">Click files to pick them · Shift-click for a range</p>
+            <p className="selection-hint">Shift-click to select a range of files.</p>
           </div>
         ) : (
         <div className="sidebar-header">
@@ -1692,12 +1692,12 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
           )}
         </div>
 
-        {/* Delete Project button in sidebar footer */}
+        {/* Delete button in the sidebar footer */}
         {currentSnippetId && (
           <div className="sidebar-footer">
             <button className="btn btn-danger btn-quiet w-full" onClick={() => setIsDeleteConfirmOpen(true)}>
               <Trash2 size={14} />
-              Delete Project
+              Delete snippet
             </button>
           </div>
         )}
@@ -1713,7 +1713,7 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
         aria-valuemax={SIDEBAR_WIDTH.max}
         aria-valuenow={sidebarWidth}
         tabIndex={0}
-        title="Drag to resize · double-click to reset"
+        title="Drag to resize. Double-click to reset."
         onPointerDown={handleResizeStart}
         onKeyDown={handleResizeKey}
         onDoubleClick={resetSidebarWidth}
@@ -1906,9 +1906,8 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
           )}
           <span className="status-spacer" />
           {softWrap && <span className="status-item">Wrap</span>}
-          <span className="status-item">
-            {files.length} {files.length === 1 ? 'file' : 'files'} · {formatFileSize(totalBytes)}
-          </span>
+          <span className="status-item">{files.length} {files.length === 1 ? 'file' : 'files'}</span>
+          <span className="status-item">{formatFileSize(totalBytes)} total</span>
         </div>
         </div>
       </div>
@@ -1942,13 +1941,13 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
         onChange={handleUploadInputChange}
       />
 
-      {/* Delete Project Confirmation Modal */}
+      {/* Delete confirmation */}
       {isDeleteConfirmOpen && (
         <div className="modal-overlay" onClick={() => setIsDeleteConfirmOpen(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <span className="modal-title">Delete Project</span>
+            <span className="modal-title">Delete this snippet?</span>
             <p className="modal-description">
-              Are you sure you want to delete this project? This action is permanent and will delete all files and the project page itself.
+              All {files.length} {files.length === 1 ? 'file' : 'files'} and the link {currentSnippetId ? <strong>/{currentSnippetId}</strong> : null} are deleted permanently. Anyone who has the link will get a not-found page.
             </p>
             <div className="modal-actions">
               <button className="btn btn-outline" onClick={() => setIsDeleteConfirmOpen(false)}>
@@ -1961,7 +1960,7 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
                   handleDeleteSnippet();
                 }}
               >
-                Delete Project
+                Delete snippet
               </button>
             </div>
           </div>

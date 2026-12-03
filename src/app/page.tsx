@@ -12,7 +12,7 @@ export const metadata: Metadata = {
 
 export default function Home() {
   return (
-    <main className="landing-container animate-fade-in">
+    <main className="animate-fade-in">
       <Landing />
     </main>
   );
