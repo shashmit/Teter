@@ -115,16 +115,22 @@ body {
   height: 100vh;
   /* Mobile browser chrome shrinks the visible viewport; vh ignores that. */
   height: 100dvh;
-  max-width: 1440px;
-  margin: 0 auto;
-  padding: 16px;
-  gap: 16px;
+  /*
+   * Full width: the old 1440px cap left wide monitors with empty margins while
+   * long lines scrolled. The resizer doubles as the gutter between panels.
+   */
+  padding: 8px;
+}
+
+.app-container.is-resizing {
+  cursor: col-resize;
+  user-select: none;
 }
 
 /* Sidebar */
 .sidebar {
-  width: 272px;
-  min-width: 272px;
+  width: var(--sidebar-width, 280px);
+  min-width: var(--sidebar-width, 280px);
   display: flex;
   flex-direction: column;
   background: var(--bg-elevated);
@@ -143,16 +149,168 @@ body {
 }
 
 .sidebar-title {
-  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--text-secondary);
   text-transform: uppercase;
-  letter-spacing: 0.5px;
+  letter-spacing: 0.6px;
+}
+
+.sidebar-count {
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 .sidebar-actions {
   display: flex;
-  gap: 4px;
+  gap: 2px;
+}
+
+.select-toggle {
+  height: 30px;
+  padding: 0 10px;
+  gap: 5px;
+  margin-right: 2px;
+  font-weight: 500;
+}
+
+.btn-icon:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+}
+
+/* Selection mode: replaces the header with select-all and a download action. */
+.selection-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 12px 10px;
+  border-bottom: 1px solid var(--border-light);
+  background: linear-gradient(180deg, var(--primary-surface) 0%, transparent 100%);
+  animation: fade-in 160ms ease;
+}
+
+.selection-bar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.selection-all {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 4px 4px 4px 6px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  user-select: none;
+}
+
+.selection-all:hover {
+  background: var(--surface-hover);
+}
+
+.selection-summary {
+  font-size: 13px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.selection-summary strong {
+  color: var(--primary);
+  font-weight: 700;
+}
+
+.selection-download {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 12px;
+}
+
+.selection-size {
+  margin-left: auto;
+  padding-left: 8px;
+  font-size: 11px;
+  font-weight: 500;
+  opacity: 0.75;
+  font-variant-numeric: tabular-nums;
+}
+
+.selection-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding-left: 6px;
+}
+
+/* Tri-state checkbox used by selection mode. */
+.select-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-right: 8px;
+  border: 1.5px solid var(--text-muted);
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  color: var(--text-on-primary);
+  cursor: pointer;
+  transition: var(--interactive-transition);
+}
+
+.selection-all .select-box {
+  margin-right: 0;
+}
+
+.select-box:hover {
+  border-color: var(--primary);
+}
+
+.select-box.is-checked,
+.select-box.is-mixed {
+  border-color: var(--primary);
+  background: var(--primary);
+}
+
+.select-box:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.tree-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Right-aligned meta in selection mode: file size, or a folder's file count. */
+.tree-count {
+  flex: none;
+  margin-left: 8px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .file-list-container {
@@ -193,6 +351,42 @@ body {
 .file-list-container.is-drop-target .drop-hint {
   color: var(--primary);
   font-weight: 600;
+}
+
+/* Drag handle between the tree and the editor. */
+.sidebar-resizer {
+  position: relative;
+  flex: none;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+
+.sidebar-resizer::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 3px;
+  height: 40px;
+  border-radius: 3px;
+  background: var(--border);
+  transform: translate(-50%, -50%);
+  opacity: 0;
+  transition: opacity var(--transition), background-color var(--transition), height var(--transition);
+}
+
+.sidebar-resizer:hover::after,
+.sidebar-resizer:focus-visible::after,
+.is-resizing .sidebar-resizer::after {
+  opacity: 1;
+}
+
+.sidebar-resizer:focus-visible::after,
+.is-resizing .sidebar-resizer::after {
+  height: 72px;
+  background: var(--primary);
 }
 
 /* Menu button + panel */
@@ -297,7 +491,14 @@ body {
 
 .tree-view ul {
   list-style: none;
-  padding-left: 16px;
+  /* Indent guide, so deep trees still show what belongs to which folder. */
+  margin-left: 15px;
+  padding-left: 5px;
+  border-left: 1px solid var(--border-light);
+}
+
+.tree-view details[open] > ul:hover {
+  border-left-color: var(--border);
 }
 
 .tree-view li {
@@ -354,6 +555,22 @@ body {
   background: var(--primary-surface);
   color: var(--primary);
   font-weight: 500;
+}
+
+/* Selection reads differently from "open": a tinted row with a check, not the accent. */
+.is-selecting .file-item.active:not(.is-selected) {
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.file-item.is-selected,
+.tree-view summary.is-selected {
+  background: var(--surface-active);
+  color: var(--text-primary);
+}
+
+.is-selecting .file-item {
+  user-select: none;
 }
 
 .file-name-input {
@@ -465,6 +682,12 @@ body {
 .btn-danger:hover {
   background: #FDF2F2;
   border-color: #C0392B;
+}
+
+.btn-quiet {
+  height: 32px;
+  font-size: 12px;
+  border-color: transparent;
 }
 
 .btn-ghost-danger {
@@ -967,6 +1190,38 @@ body {
   overflow: auto;
 }
 
+/* Status bar: what the open file and the snippet hold, at a glance. */
+.status-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex: none;
+  height: 28px;
+  padding: 0 14px;
+  border-top: 1px solid var(--border-light);
+  background: var(--bg-primary);
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.status-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.status-item:first-child {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.status-spacer {
+  flex: 1;
+}
+
 /* Hero */
 .hero-message {
   display: flex;
@@ -1290,7 +1545,7 @@ body {
 
 /* Sidebar Footer */
 .sidebar-footer {
-  padding: 12px 16px 16px;
+  padding: 8px 12px 10px;
   border-top: 1px solid var(--border-light);
   margin-top: auto;
 }
@@ -1418,13 +1673,6 @@ body {
   font-weight: 500;
 }
 
-@media (max-width: 1100px) {
-  .sidebar {
-    width: 240px;
-    min-width: 240px;
-  }
-}
-
 /* Phones: secondary toolbar buttons go icon-only so Save keeps its label. */
 @media (max-width: 768px) {
   .header-actions .btn-outline {
@@ -1487,6 +1735,11 @@ body {
   .sidebar-toggle,
   .sidebar-close {
     display: inline-flex;
+  }
+
+  .sidebar-resizer,
+  .status-bar {
+    display: none;
   }
 
   .main-area {
@@ -1585,7 +1838,8 @@ body {
     opacity: 0.7;
   }
 
-  .drop-hint {
+  .drop-hint,
+  .selection-hint {
     display: none;
   }
 }
@@ -1606,6 +1860,15 @@ body {
   .tree-menu-trigger {
     width: 36px;
     height: 36px;
+  }
+
+  .select-box {
+    width: 20px;
+    height: 20px;
+  }
+
+  .selection-download {
+    height: 40px;
   }
 
   .file-item,

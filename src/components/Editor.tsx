@@ -24,6 +24,10 @@ import {
   Plus,
   Upload,
   PanelLeft,
+  ListChecks,
+  Check,
+  Minus,
+  Loader2,
 } from 'lucide-react';
 
 import CodeEditor from '@/components/CodeEditor';
@@ -76,6 +80,8 @@ interface TreeNode {
   type: 'file' | 'folder';
   id?: string;
   children: Record<string, TreeNode>;
+  /** Every file at or under this node, so a folder can be (de)selected at once. */
+  fileIds: string[];
 }
 
 /**
@@ -144,10 +150,11 @@ function pickFilesToUpload(files: CodeFile[]): Set<CodeFile> {
 }
 
 function buildTree(files: CodeFile[]) {
-  const root: TreeNode = { name: 'root', path: '', type: 'folder', children: {} };
+  const root: TreeNode = { name: 'root', path: '', type: 'folder', children: {}, fileIds: [] };
   files.forEach(file => {
     const parts = file.name.split('/');
     let current = root;
+    root.fileIds.push(file.id);
     let path = '';
     parts.forEach((part, index) => {
       const isLast = index === parts.length - 1;
@@ -158,13 +165,86 @@ function buildTree(files: CodeFile[]) {
           path,
           type: isLast ? 'file' : 'folder',
           id: isLast ? file.id : undefined,
-          children: {}
+          children: {},
+          fileIds: [],
         };
       }
       current = current.children[part];
+      current.fileIds.push(file.id);
     });
   });
   return root;
+}
+
+/** Folders first, then by name: the order the tree shows its rows in. */
+const sortTreeChildren = (node: TreeNode) =>
+  Object.values(node.children).sort((a, b) => {
+    if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+
+/** File ids in tree order, for shift-click range selection. */
+function treeOrder(node: TreeNode, out: string[] = []) {
+  for (const child of sortTreeChildren(node)) {
+    if (child.type === 'file') out.push(child.id!);
+    else treeOrder(child, out);
+  }
+  return out;
+}
+
+/*
+ * Edits replace file objects, so a size measured once per object stays right;
+ * a keystroke then re-measures only the file it changed.
+ */
+const sizeCache = new WeakMap<CodeFile, number>();
+
+/** Bytes a file will take on disk, without decoding binary content. */
+function approximateSize(file: CodeFile) {
+  let size = sizeCache.get(file);
+  if (size === undefined) {
+    if (file.uploadId) size = file.size ?? 0;
+    else if (file.encoding === 'base64') size = file.size ?? Math.floor(file.content.length * 3 / 4);
+    else size = utf8Length(file.content);
+    sizeCache.set(file, size);
+  }
+  return size;
+}
+
+const SIDEBAR_WIDTH = { min: 200, max: 560, default: 280 };
+const clampSidebarWidth = (width: number) =>
+  Math.min(SIDEBAR_WIDTH.max, Math.max(SIDEBAR_WIDTH.min, Math.round(width)));
+
+type CheckState = 'checked' | 'mixed' | 'unchecked';
+
+/**
+ * A tri-state checkbox drawn to match the app. A native input can't be put in
+ * the mixed state without a ref, and doesn't take the palette.
+ */
+function SelectBox({ state, label, onToggle }: { state: CheckState; label: string; onToggle: (event: React.MouseEvent | React.KeyboardEvent) => void }) {
+  return (
+    <span
+      role="checkbox"
+      aria-checked={state === 'mixed' ? 'mixed' : state === 'checked'}
+      aria-label={label}
+      tabIndex={0}
+      className={`select-box is-${state}`}
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        onToggle(event);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === ' ' || event.key === 'Enter') {
+          event.preventDefault();
+          event.stopPropagation();
+          onToggle(event);
+        }
+      }}
+    >
+      {state === 'checked' && <Check size={11} strokeWidth={3} />}
+      {state === 'mixed' && <Minus size={11} strokeWidth={3} />}
+    </span>
+  );
 }
 
 export default function Editor({ initialFiles, snippetId: initialSnippetId, isReadOnly: initialReadOnly = false }: EditorProps) {
@@ -274,6 +354,75 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
   }, [activeEntry, loadedContent, failedUploadIds, ensureContent]);
   const tree = useMemo(() => buildTree(files), [files]);
   const toastTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  /*
+   * Multi-select. Ids of deleted files may linger in `selectedIds`; everything
+   * reads the selection through `selectedFiles`, which only holds live files.
+   */
+  const [isSelecting, setIsSelecting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [isZipping, setIsZipping] = useState(false);
+  /** Anchor for shift-click ranges. */
+  const selectionAnchorRef = React.useRef<string | null>(null);
+  const orderedFileIds = useMemo(() => treeOrder(tree), [tree]);
+  const selectedFiles = useMemo(
+    () => (selectedIds.size ? files.filter(file => selectedIds.has(file.id)) : []),
+    [files, selectedIds],
+  );
+  const selectedBytes = useMemo(
+    () => selectedFiles.reduce((sum, file) => sum + approximateSize(file), 0),
+    [selectedFiles],
+  );
+  const allSelectState: CheckState = selectedFiles.length === 0
+    ? 'unchecked'
+    : selectedFiles.length === files.length ? 'checked' : 'mixed';
+
+  const checkStateOf = (ids: string[]): CheckState => {
+    let count = 0;
+    for (const id of ids) if (selectedIds.has(id)) count += 1;
+    return count === 0 ? 'unchecked' : count === ids.length ? 'checked' : 'mixed';
+  };
+
+  /** Selects `ids` unless all of them already are, in which case it clears them. */
+  const toggleIds = (ids: string[]) => {
+    setSelectedIds(prev => {
+      const next = new Set(prev);
+      const allOn = ids.every(id => prev.has(id));
+      ids.forEach(id => (allOn ? next.delete(id) : next.add(id)));
+      return next;
+    });
+  };
+
+  const toggleFileSelection = (id: string, extendRange: boolean) => {
+    const anchor = selectionAnchorRef.current;
+    if (extendRange && anchor && anchor !== id) {
+      const from = orderedFileIds.indexOf(anchor);
+      const to = orderedFileIds.indexOf(id);
+      if (from !== -1 && to !== -1) {
+        const range = orderedFileIds.slice(Math.min(from, to), Math.max(from, to) + 1);
+        setSelectedIds(prev => new Set([...prev, ...range]));
+        return;
+      }
+    }
+    selectionAnchorRef.current = id;
+    toggleIds([id]);
+  };
+
+  const toggleSelectAll = () => {
+    setSelectedIds(allSelectState === 'checked' ? new Set() : new Set(files.map(file => file.id)));
+  };
+
+  const startSelecting = (initial?: string[]) => {
+    setIsSelecting(true);
+    setSelectedIds(new Set(initial));
+    selectionAnchorRef.current = null;
+  };
+
+  const stopSelecting = () => {
+    setIsSelecting(false);
+    setSelectedIds(new Set());
+    selectionAnchorRef.current = null;
+  };
 
   const handleDragStart = (e: React.DragEvent, id: string, type: 'file' | 'folder', path: string) => {
     if (isReadOnly) return;
@@ -463,6 +612,32 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
     } catch (error) {
       console.error('File download error:', error);
       showToast('Failed to download file');
+    }
+  };
+
+  /**
+   * One file downloads as itself; several become a zip that keeps their
+   * folder structure, so a selection unpacks the way it looks in the tree.
+   */
+  const downloadFiles = async (chosen: CodeFile[]) => {
+    if (chosen.length === 0) return;
+    if (chosen.length === 1) {
+      await handleFileDownload(chosen[0]);
+      return;
+    }
+    const archiveName = `${currentSnippetId || 'teter'}.zip`;
+    setIsZipping(true);
+    try {
+      showToast(`Preparing ${chosen.length} files…`);
+      const loaded = await Promise.all(chosen.map(ensureContent));
+      const blob = createZip(loaded.map(file => ({ path: file.name, content: getFileBytes(file) })));
+      downloadBlob(blob, archiveName);
+      showToast(`Downloaded ${chosen.length} files as ${archiveName}`);
+    } catch (error) {
+      console.error('Download error:', error);
+      showToast('Failed to download files');
+    } finally {
+      setIsZipping(false);
     }
   };
 
@@ -927,6 +1102,100 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
     }
   }, []);
 
+  /*
+   * The file tree's width is a reader preference too. Wide screens used to cap
+   * the whole app at 1440px; now the editor takes the room, and the tree can be
+   * dragged wider for deep folder structures.
+   */
+  const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_WIDTH.default);
+  const [isResizing, setIsResizing] = useState(false);
+  React.useEffect(() => {
+    try {
+      const stored = Number(window.localStorage.getItem('teter:sidebar-width'));
+      if (stored) setSidebarWidth(clampSidebarWidth(stored));
+    } catch {
+      // Default width is fine.
+    }
+  }, []);
+
+  const persistSidebarWidth = (width: number) => {
+    try {
+      window.localStorage.setItem('teter:sidebar-width', String(width));
+    } catch {
+      // Preference just won't persist.
+    }
+  };
+
+  const handleResizeStart = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const handle = event.currentTarget;
+    handle.setPointerCapture(event.pointerId);
+    const startX = event.clientX;
+    const startWidth = sidebarWidth;
+    let latest = startWidth;
+    setIsResizing(true);
+
+    const onMove = (moveEvent: PointerEvent) => {
+      latest = clampSidebarWidth(startWidth + moveEvent.clientX - startX);
+      setSidebarWidth(latest);
+    };
+    const onEnd = () => {
+      handle.removeEventListener('pointermove', onMove);
+      handle.removeEventListener('pointerup', onEnd);
+      handle.removeEventListener('pointercancel', onEnd);
+      setIsResizing(false);
+      persistSidebarWidth(latest);
+    };
+    handle.addEventListener('pointermove', onMove);
+    handle.addEventListener('pointerup', onEnd);
+    handle.addEventListener('pointercancel', onEnd);
+  };
+
+  const handleResizeKey = (event: React.KeyboardEvent) => {
+    const step = event.shiftKey ? 48 : 16;
+    let next: number | null = null;
+    if (event.key === 'ArrowLeft') next = sidebarWidth - step;
+    else if (event.key === 'ArrowRight') next = sidebarWidth + step;
+    else if (event.key === 'Home') next = SIDEBAR_WIDTH.min;
+    else if (event.key === 'End') next = SIDEBAR_WIDTH.max;
+    if (next === null) return;
+    event.preventDefault();
+    const width = clampSidebarWidth(next);
+    setSidebarWidth(width);
+    persistSidebarWidth(width);
+  };
+
+  const resetSidebarWidth = () => {
+    setSidebarWidth(SIDEBAR_WIDTH.default);
+    persistSidebarWidth(SIDEBAR_WIDTH.default);
+  };
+
+  /** Escape leaves selection; Cmd/Ctrl+A selects every file. Tree focus only. */
+  const handleSidebarKeyDown = (event: React.KeyboardEvent) => {
+    if (!isSelecting) return;
+    const target = event.target as HTMLElement;
+    if (target.closest('input, textarea, [contenteditable="true"]')) return;
+    if (event.key === 'Escape') {
+      // Marks it handled so the phone drawer stays open.
+      event.preventDefault();
+      stopSelecting();
+    } else if (event.key.toLowerCase() === 'a' && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      setSelectedIds(new Set(files.map(file => file.id)));
+    }
+  };
+
+  const activeLineCount = useMemo(() => {
+    if (!activeFile || activeFile.encoding === 'base64' || isActiveFileLoading) return null;
+    const text = activeFile.content;
+    let lines = 1;
+    for (let index = text.indexOf('\n'); index !== -1; index = text.indexOf('\n', index + 1)) lines += 1;
+    return lines;
+  }, [activeFile, isActiveFileLoading]);
+
+  const totalBytes = useMemo(() => files.reduce((sum, file) => sum + approximateSize(file), 0), [files]);
+
   const toggleSoftWrap = () => {
     setSoftWrap(prev => {
       const next = !prev;
@@ -1003,21 +1272,26 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
   };
 
   const renderTreeNodes = (node: TreeNode, depth = 0) => {
-    return Object.values(node.children)
-      .sort((a, b) => {
-        if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
-        return a.name.localeCompare(b.name);
-      })
+    return sortTreeChildren(node)
       .map(child => {
         if (child.type === 'folder') {
           const isExpanded = expandedFolders.has(child.path);
+
+          const folderCheck = isSelecting ? checkStateOf(child.fileIds) : 'unchecked';
+
+          const selectFolderAction: MenuAction = {
+            label: 'Select contents',
+            icon: <ListChecks size={14} />,
+            onSelect: () => startSelecting(child.fileIds),
+          };
 
           const folderOptions: MenuAction[] = isReadOnly ? [
             {
               label: 'Download folder',
               icon: <Download size={14} />,
               onSelect: () => handleFolderDownload(child.path)
-            }
+            },
+            selectFolderAction,
           ] : [
             {
               label: 'New file',
@@ -1044,6 +1318,7 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
               icon: <Download size={14} />,
               onSelect: () => handleFolderDownload(child.path)
             },
+            selectFolderAction,
             {
               label: 'Rename folder',
               icon: <Pencil size={14} />,
@@ -1067,12 +1342,20 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
           return (
             <details key={child.path} open={isExpanded}>
               <summary
+                className={folderCheck === 'checked' ? 'is-selected' : undefined}
                 onClick={(e) => { e.preventDefault(); toggleFolder(child.path); }}
                 onDragStart={(e) => handleDragStart(e, child.id || '', 'folder', child.path)}
                 onDragOver={handleDragOver}
                 onDrop={(e) => handleDrop(e, child.path)}
-                draggable={!isReadOnly}
+                draggable={!isReadOnly && !isSelecting}
               >
+                {isSelecting && (
+                  <SelectBox
+                    state={folderCheck}
+                    label={`Select folder ${child.name}`}
+                    onToggle={() => toggleIds(child.fileIds)}
+                  />
+                )}
                 <span className="folder-icon">
                   <ChevronRight
                     size={14}
@@ -1111,9 +1394,11 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
                     style={{ flex: 1 }}
                   />
                 ) : (
-                  <span style={{ flex: 1 }}>{child.name}</span>
+                  <span className="tree-label">{child.name}</span>
                 )}
-                {renderItemActions(folderOptions, `Actions for folder ${child.name}`)}
+                {isSelecting
+                  ? <span className="tree-count">{child.fileIds.length}</span>
+                  : renderItemActions(folderOptions, `Actions for folder ${child.name}`)}
               </summary>
               <ul>
                 {renderTreeNodes(child, depth + 1)}
@@ -1122,6 +1407,7 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
           );
         } else {
           const isActive = activeFileId === child.id;
+          const isSelected = isSelecting && selectedIds.has(child.id!);
 
           const selectedFile = filesById.get(child.id!);
           const fileOptions: MenuAction[] = [
@@ -1131,6 +1417,11 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
               onSelect: () => {
                 if (selectedFile) handleFileDownload(selectedFile);
               }
+            },
+            {
+              label: 'Select',
+              icon: <ListChecks size={14} />,
+              onSelect: () => startSelecting([child.id!]),
             },
             ...(!isReadOnly ? [{
               label: 'Delete file',
@@ -1143,15 +1434,20 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
           return (
             <li key={child.id}>
               <div
-                className={`file-item ${isActive ? 'active' : ''}`}
-                onClick={() => {
+                className={`file-item ${isActive ? 'active' : ''} ${isSelected ? 'is-selected' : ''}`}
+                onClick={(e) => {
+                  // While selecting, a row click picks the file; shift extends.
+                  if (isSelecting) {
+                    toggleFileSelection(child.id!, e.shiftKey);
+                    return;
+                  }
                   if (!openTabIds.includes(child.id!)) {
                     setOpenTabIds(prev => [...prev, child.id!]);
                   }
                   setActiveFileId(child.id!);
                   setIsSidebarOpen(false);
                 }}
-                draggable={!isReadOnly}
+                draggable={!isReadOnly && !isSelecting}
                 onDragStart={(e) => handleDragStart(e, child.id!, 'file', child.path)}
                 onDragOver={handleDragOver}
                 onDrop={(e) => {
@@ -1159,11 +1455,18 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
                   handleDrop(e, parentPath);
                 }}
               >
+                {isSelecting && (
+                  <SelectBox
+                    state={isSelected ? 'checked' : 'unchecked'}
+                    label={`Select ${child.name}`}
+                    onToggle={(event) => toggleFileSelection(child.id!, event.shiftKey)}
+                  />
+                )}
                 <span className="file-icon">
                   <FileText size={14} />
                 </span>
-                {isReadOnly || !isActive ? (
-                  <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {isReadOnly || !isActive || isSelecting ? (
+                  <span className="tree-label">
                     {child.name.split('/').pop()}
                   </span>
                 ) : (
@@ -1191,7 +1494,9 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
                     placeholder="filename"
                   />
                 )}
-                {renderItemActions(fileOptions, `Actions for ${child.name}`)}
+                {isSelecting && selectedFile
+                  ? <span className="tree-count">{formatFileSize(approximateSize(selectedFile))}</span>
+                  : renderItemActions(fileOptions, `Actions for ${child.name}`)}
               </div>
             </li>
           );
@@ -1200,12 +1505,19 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
   };
 
   return (
-    <div className="app-container">
+    <div
+      className={`app-container ${isResizing ? 'is-resizing' : ''}`}
+      style={{ '--sidebar-width': `${sidebarWidth}px` } as React.CSSProperties}
+    >
       {/* Sidebar: a fixed column on desktop, a slide-in drawer on phones. */}
       {isSidebarOpen && (
         <div className="sidebar-backdrop" onClick={() => setIsSidebarOpen(false)} aria-hidden="true" />
       )}
-      <div id="file-sidebar" className={`sidebar ${isSidebarOpen ? 'is-open' : ''}`}>
+      <div
+        id="file-sidebar"
+        className={`sidebar ${isSidebarOpen ? 'is-open' : ''} ${isSelecting ? 'is-selecting' : ''}`}
+        onKeyDown={handleSidebarKeyDown}
+      >
         <div className="brand">
           <span className="brand-name">Teter</span>
           <button
@@ -1221,10 +1533,83 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
 
         {/* White body inset into the dark chrome, curved at its top corners. */}
         <div className="sidebar-body">
+        {isSelecting ? (
+          <div className="selection-bar" role="toolbar" aria-label="Selection">
+            <div className="selection-bar-row">
+              {/* The checkbox stops its own clicks, so the text toggles too without doubling. */}
+              <div className="selection-all" onClick={toggleSelectAll}>
+                <SelectBox
+                  state={allSelectState}
+                  label={allSelectState === 'checked' ? 'Deselect all files' : 'Select all files'}
+                  onToggle={toggleSelectAll}
+                />
+                <span className="selection-summary" aria-live="polite">
+                  {selectedFiles.length === 0
+                    ? 'Select all'
+                    : <><strong>{selectedFiles.length}</strong> of {files.length} selected</>}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={stopSelecting}
+                title="Done selecting (Esc)"
+              >
+                Done
+              </button>
+            </div>
+            <div className="selection-bar-row">
+              <button
+                type="button"
+                className="btn btn-primary selection-download"
+                onClick={() => void downloadFiles(selectedFiles)}
+                disabled={selectedFiles.length === 0 || isZipping}
+              >
+                {isZipping ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+                {selectedFiles.length > 1
+                  ? `Download ${selectedFiles.length} as .zip`
+                  : 'Download'}
+                {selectedFiles.length > 0 && (
+                  <span className="selection-size">{formatFileSize(selectedBytes)}</span>
+                )}
+              </button>
+              {selectedFiles.length > 0 && (
+                <button type="button" className="btn btn-sm" onClick={() => setSelectedIds(new Set())}>
+                  Clear
+                </button>
+              )}
+            </div>
+            <p className="selection-hint">Click files to pick them · Shift-click for a range</p>
+          </div>
+        ) : (
         <div className="sidebar-header">
-          <span className="sidebar-title">Files</span>
+          <span className="sidebar-title">
+            Files
+            <span className="sidebar-count">{files.length}</span>
+          </span>
+          <div className="sidebar-actions">
+            <button
+              type="button"
+              className="btn btn-sm select-toggle"
+              onClick={() => startSelecting()}
+              aria-label="Select files to download"
+              title="Select files to download"
+            >
+              <ListChecks size={15} />
+              Select
+            </button>
+            <button
+              type="button"
+              className="btn btn-icon"
+              onClick={() => void downloadFiles(files)}
+              disabled={isZipping}
+              aria-label="Download all files"
+              title={files.length > 1 ? 'Download all as .zip' : 'Download file'}
+            >
+              {isZipping ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
+            </button>
           {!isReadOnly && (
-            <div className="sidebar-actions">
+            <>
               {/*
                 Fixed, not absolute: the sidebar is `overflow: hidden`, and these
                 panels are wider than the space left of their trigger, so an
@@ -1266,9 +1651,11 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
                   },
                 ]}
               />
-            </div>
+            </>
           )}
+          </div>
         </div>
+        )}
 
         {/*
           The whole list is the root drop target. Child folders call
@@ -1298,7 +1685,7 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
             {renderTreeNodes(tree)}
           </ul>
 
-          {!isReadOnly && (
+          {!isReadOnly && !isSelecting && (
             <p className="drop-hint" aria-hidden="true">
               Drop files or folders here
             </p>
@@ -1308,7 +1695,7 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
         {/* Delete Project button in sidebar footer */}
         {currentSnippetId && (
           <div className="sidebar-footer">
-            <button className="btn btn-danger w-full" onClick={() => setIsDeleteConfirmOpen(true)}>
+            <button className="btn btn-danger btn-quiet w-full" onClick={() => setIsDeleteConfirmOpen(true)}>
               <Trash2 size={14} />
               Delete Project
             </button>
@@ -1316,6 +1703,21 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
         )}
         </div>
       </div>
+
+      <div
+        className="sidebar-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize file tree"
+        aria-valuemin={SIDEBAR_WIDTH.min}
+        aria-valuemax={SIDEBAR_WIDTH.max}
+        aria-valuenow={sidebarWidth}
+        tabIndex={0}
+        title="Drag to resize · double-click to reset"
+        onPointerDown={handleResizeStart}
+        onKeyDown={handleResizeKey}
+        onDoubleClick={resetSidebarWidth}
+      />
 
       {/* Main Area */}
       <div className="main-area">
@@ -1486,6 +1888,27 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
               </div>
             )}
           </div>
+        </div>
+
+        <div className="status-bar">
+          <span className="status-item">
+            {isReadOnly ? <Eye size={12} /> : <Pencil size={12} />}
+            {isReadOnly ? 'Viewing' : 'Editing'}
+          </span>
+          {activeFile && (
+            <>
+              {activeLineCount !== null && (
+                <span className="status-item">{activeLineCount.toLocaleString()} {activeLineCount === 1 ? 'line' : 'lines'}</span>
+              )}
+              <span className="status-item">{formatFileSize(approximateSize(activeEntry!))}</span>
+              {activeFile.encoding === 'base64' && <span className="status-item">Binary</span>}
+            </>
+          )}
+          <span className="status-spacer" />
+          {softWrap && <span className="status-item">Wrap</span>}
+          <span className="status-item">
+            {files.length} {files.length === 1 ? 'file' : 'files'} · {formatFileSize(totalBytes)}
+          </span>
         </div>
         </div>
       </div>
