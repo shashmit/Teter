@@ -25,6 +25,7 @@ import {
   Upload,
   PanelLeft,
   ListChecks,
+  FolderDown,
   Check,
   Minus,
   Loader2,
@@ -39,7 +40,6 @@ import {
   createFileBlob,
   formatFileSize,
   getFileBytes,
-  getFileSize,
   readFileContent,
   type FileEncoding,
 } from '@/lib/file-content';
@@ -412,9 +412,9 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
     setSelectedIds(allSelectState === 'checked' ? new Set() : new Set(files.map(file => file.id)));
   };
 
-  const startSelecting = (initial?: string[]) => {
+  const startSelecting = () => {
     setIsSelecting(true);
-    setSelectedIds(new Set(initial));
+    setSelectedIds(new Set());
     selectionAnchorRef.current = null;
   };
 
@@ -576,70 +576,47 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
     }
   };
 
-  const handleFolderDownload = async (folderPath: string) => {
-    const prefix = folderPath + '/';
-    const folderFiles = files
-      .filter(f => f.name.startsWith(prefix) && f.name.length > prefix.length);
+  /** Chunked content that has to be fetched before it can be saved to disk. */
+  const needsFetch = (file: CodeFile) => Boolean(file.uploadId && !loadedContent.has(file.uploadId));
 
-    if (folderFiles.length === 0) {
-      showToast('Folder is empty');
-      return;
-    }
-
-    const folderName = folderPath.split('/').pop() || 'folder';
-    try {
-      if (folderFiles.some(f => f.uploadId)) showToast(`Preparing ${folderName}.zip…`);
-      const loaded = await Promise.all(folderFiles.map(ensureContent));
-      const entries = loaded.map(f => ({
-        path: f.name.slice(prefix.length),
-        content: getFileBytes(f),
-      }));
-      const blob = createZip(entries);
-      downloadBlob(blob, `${folderName}.zip`);
-      showToast(`Downloaded ${folderName}.zip`);
-    } catch (error) {
-      console.error('Folder download error:', error);
-      showToast('Failed to download folder');
-    }
-  };
-
-  const handleFileDownload = async (file: CodeFile) => {
-    try {
-      const fileName = file.name.split('/').pop() || file.name;
-      if (file.uploadId && !loadedContent.has(file.uploadId)) showToast(`Preparing ${fileName}…`);
-      downloadBlob(createFileBlob(await ensureContent(file)), fileName);
-      showToast(`Downloaded ${fileName}`);
-    } catch (error) {
-      console.error('File download error:', error);
-      showToast('Failed to download file');
-    }
-  };
-
-  /**
-   * One file downloads as itself; several become a zip that keeps their
-   * folder structure, so a selection unpacks the way it looks in the tree.
+  /*
+   * Every download goes through here. The browser's own download bar confirms
+   * success, so only slow fetches and failures get a toast.
+   *
+   * One file downloads as itself; several become a zip that keeps their paths
+   * (relative to `root` when given), so it unpacks the way the tree looks.
    */
-  const downloadFiles = async (chosen: CodeFile[]) => {
+  const downloadFiles = async (chosen: CodeFile[], root = '', { showBusy = false } = {}) => {
     if (chosen.length === 0) return;
-    if (chosen.length === 1) {
-      await handleFileDownload(chosen[0]);
-      return;
-    }
-    const archiveName = `${currentSnippetId || 'teter'}.zip`;
-    setIsZipping(true);
+    const prefix = root ? `${root}/` : '';
+    const single = chosen.length === 1 && !root;
+    const downloadName = single
+      ? chosen[0].name.split('/').pop() || chosen[0].name
+      : `${root.split('/').pop() || currentSnippetId || 'teter'}.zip`;
+
+    // The header and selection buttons spin; other entry points don't own a spinner.
+    if (showBusy) setIsZipping(true);
     try {
-      showToast(`Preparing ${chosen.length} files…`);
+      if (chosen.some(needsFetch)) showToast(`Preparing ${downloadName}…`);
       const loaded = await Promise.all(chosen.map(ensureContent));
-      const blob = createZip(loaded.map(file => ({ path: file.name, content: getFileBytes(file) })));
-      downloadBlob(blob, archiveName);
-      showToast(`Downloaded ${chosen.length} files as ${archiveName}`);
+      downloadBlob(
+        single
+          ? createFileBlob(loaded[0])
+          : createZip(loaded.map(file => ({ path: file.name.slice(prefix.length), content: getFileBytes(file) }))),
+        downloadName,
+      );
     } catch (error) {
       console.error('Download error:', error);
-      showToast('Failed to download files');
+      showToast(`Couldn't download ${downloadName}. Try again.`);
     } finally {
-      setIsZipping(false);
+      if (showBusy) setIsZipping(false);
     }
   };
+
+  const handleFileDownload = (file: CodeFile) => downloadFiles([file]);
+
+  const handleFolderDownload = (folderPath: string) =>
+    downloadFiles(files.filter(f => f.name.startsWith(`${folderPath}/`)), folderPath);
 
   const handleFolderDelete = (folderPath: string) => {
     if (isReadOnly) return;
@@ -1011,10 +988,8 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
       // More edits landed while the request was in flight.
       setSaveState(revisionRef.current > revision ? { status: 'unsaved' } : { status: 'saved' });
 
-      if (!auto) {
-        showToast(existingId ? 'Snippet updated' : 'Snippet saved');
-        setIsReadOnly(true);
-      }
+      // The status beside the button already says "Saved"; no toast as well.
+      if (!auto) setIsReadOnly(true);
     } catch (error) {
       console.error('Save error:', error);
       setSaveState({
@@ -1194,8 +1169,6 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
     return lines;
   }, [activeFile, isActiveFileLoading]);
 
-  const totalBytes = useMemo(() => files.reduce((sum, file) => sum + approximateSize(file), 0), [files]);
-
   const toggleSoftWrap = () => {
     setSoftWrap(prev => {
       const next = !prev;
@@ -1279,19 +1252,12 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
 
           const folderCheck = isSelecting ? checkStateOf(child.fileIds) : 'unchecked';
 
-          const selectFolderAction: MenuAction = {
-            label: 'Select contents',
-            icon: <ListChecks size={14} />,
-            onSelect: () => startSelecting(child.fileIds),
-          };
-
           const folderOptions: MenuAction[] = isReadOnly ? [
             {
               label: 'Download folder',
               icon: <Download size={14} />,
               onSelect: () => handleFolderDownload(child.path)
             },
-            selectFolderAction,
           ] : [
             {
               label: 'New file',
@@ -1318,7 +1284,6 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
               icon: <Download size={14} />,
               onSelect: () => handleFolderDownload(child.path)
             },
-            selectFolderAction,
             {
               label: 'Rename folder',
               icon: <Pencil size={14} />,
@@ -1411,18 +1376,7 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
 
           const selectedFile = filesById.get(child.id!);
           const fileOptions: MenuAction[] = [
-            {
-              label: 'Download file',
-              icon: <Download size={14} />,
-              onSelect: () => {
-                if (selectedFile) handleFileDownload(selectedFile);
-              }
-            },
-            {
-              label: 'Select',
-              icon: <ListChecks size={14} />,
-              onSelect: () => startSelecting([child.id!]),
-            },
+            // Downloading lives in the toolbar (open file) and the tree header (several).
             ...(!isReadOnly ? [{
               label: 'Delete file',
               icon: <Trash2 size={14} />,
@@ -1562,22 +1516,15 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
               <button
                 type="button"
                 className="btn btn-primary selection-download"
-                onClick={() => void downloadFiles(selectedFiles)}
+                onClick={() => void downloadFiles(selectedFiles, '', { showBusy: true })}
                 disabled={selectedFiles.length === 0 || isZipping}
               >
                 {isZipping ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
-                {selectedFiles.length > 1
-                  ? `Download ${selectedFiles.length} as .zip`
-                  : 'Download'}
+                {selectedFiles.length > 1 ? 'Download as .zip' : 'Download'}
                 {selectedFiles.length > 0 && (
                   <span className="selection-size">{formatFileSize(selectedBytes)}</span>
                 )}
               </button>
-              {selectedFiles.length > 0 && (
-                <button type="button" className="btn btn-sm" onClick={() => setSelectedIds(new Set())}>
-                  Clear
-                </button>
-              )}
             </div>
             <p className="selection-hint">Shift-click to select a range of files.</p>
           </div>
@@ -1601,12 +1548,13 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
             <button
               type="button"
               className="btn btn-icon"
-              onClick={() => void downloadFiles(files)}
+              onClick={() => void downloadFiles(files, '', { showBusy: true })}
               disabled={isZipping}
               aria-label="Download all files"
               title={files.length > 1 ? 'Download all as .zip' : 'Download file'}
             >
-              {isZipping ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
+              {/* Not the tray icon: next to Upload, the two read as mirror images. */}
+              {isZipping ? <Loader2 size={16} className="animate-spin" /> : <FolderDown size={16} />}
             </button>
           {!isReadOnly && (
             <>
@@ -1775,6 +1723,11 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
                   <span className={index === parts.length - 1 ? 'is-current' : undefined}>{part}</span>
                 </React.Fragment>
               ))}
+              {/* The one place the open file's size and length are shown. */}
+              <span className="toolbar-meta">
+                {activeLineCount !== null && `${activeLineCount.toLocaleString()} ${activeLineCount === 1 ? 'line' : 'lines'}, `}
+                {formatFileSize(approximateSize(activeEntry!))}
+              </span>
             </div>
           )}
 
@@ -1846,13 +1799,8 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
               <div className="hero-message binary-file-message">
                 <FileText size={48} strokeWidth={1} />
                 <p>{activeFile.name.split('/').pop()} is a binary file</p>
-                <span>
-                  Binary files cannot be edited here · {formatFileSize(getFileSize(activeFile))}
-                </span>
-                <button className="btn btn-primary" onClick={() => handleFileDownload(activeFile)}>
-                  <Download size={14} />
-                  Download file
-                </button>
+                {/* Size and Download are already in the toolbar above. */}
+                <span>It can&apos;t be shown or edited here.</span>
               </div>
             ) : activeFile && isActiveFileLoading ? (
               <div className="hero-message">
@@ -1862,7 +1810,6 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
                     ? `Couldn't load ${activeFile.name.split('/').pop()}`
                     : `Loading ${activeFile.name.split('/').pop()}…`}
                 </p>
-                {activeFile.size !== undefined && <span>{formatFileSize(activeFile.size)}</span>}
                 {activeLoadFailed && (
                   <button
                     className="btn btn-primary"
@@ -1888,26 +1835,6 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
               </div>
             )}
           </div>
-        </div>
-
-        <div className="status-bar">
-          <span className="status-item">
-            {isReadOnly ? <Eye size={12} /> : <Pencil size={12} />}
-            {isReadOnly ? 'Viewing' : 'Editing'}
-          </span>
-          {activeFile && (
-            <>
-              {activeLineCount !== null && (
-                <span className="status-item">{activeLineCount.toLocaleString()} {activeLineCount === 1 ? 'line' : 'lines'}</span>
-              )}
-              <span className="status-item">{formatFileSize(approximateSize(activeEntry!))}</span>
-              {activeFile.encoding === 'base64' && <span className="status-item">Binary</span>}
-            </>
-          )}
-          <span className="status-spacer" />
-          {softWrap && <span className="status-item">Wrap</span>}
-          <span className="status-item">{files.length} {files.length === 1 ? 'file' : 'files'}</span>
-          <span className="status-item">{formatFileSize(totalBytes)} total</span>
         </div>
         </div>
       </div>

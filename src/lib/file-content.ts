@@ -114,10 +114,6 @@ export function createFileBlob(file: StoredFileContent): Blob {
   return new Blob([buffer], { type });
 }
 
-export function getFileSize(file: StoredFileContent): number {
-  return file.size ?? getFileBytes(file).byteLength;
-}
-
 export function formatFileSize(size: number): string {
   if (size < 1024) return `${size} B`;
   // "100 MB", not "100.0 MB".
