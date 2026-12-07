@@ -22,7 +22,6 @@ import {
   MoreVertical,
   WrapText,
   Plus,
-  Upload,
   PanelLeft,
   ListChecks,
   FolderDown,
@@ -1553,38 +1552,20 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
               aria-label="Download all files"
               title={files.length > 1 ? 'Download all as .zip' : 'Download file'}
             >
-              {/* Not the tray icon: next to Upload, the two read as mirror images. */}
+              {/* A folder, not a tray: this zips everything, unlike the toolbar's single-file Download. */}
               {isZipping ? <Loader2 size={16} className="animate-spin" /> : <FolderDown size={16} />}
             </button>
           {!isReadOnly && (
             <>
               {/*
-                Fixed, not absolute: the sidebar is `overflow: hidden`, and these
-                panels are wider than the space left of their trigger, so an
+                One "+" menu for everything that adds files, made or uploaded.
+                Fixed, not absolute: the sidebar is `overflow: hidden`, and the
+                panel is wider than the space left of its trigger, so an
                 absolute panel gets its left edge clipped off.
               */}
               <MenuButton
-                icon={<Upload size={16} />}
-                label="Upload"
-                strategy="fixed"
-                actions={[
-                  {
-                    label: 'Upload files',
-                    icon: <FileUp size={14} />,
-                    hint: 'One or many',
-                    onSelect: () => handleFileUploadClick(''),
-                  },
-                  {
-                    label: 'Upload folder',
-                    icon: <FolderUp size={14} />,
-                    hint: 'Keeps structure',
-                    onSelect: () => handleFolderUploadClick(''),
-                  },
-                ]}
-              />
-              <MenuButton
                 icon={<Plus size={17} />}
-                label="Create"
+                label="Add files"
                 strategy="fixed"
                 actions={[
                   {
@@ -1596,6 +1577,18 @@ export default function Editor({ initialFiles, snippetId: initialSnippetId, isRe
                     label: 'New folder',
                     icon: <FolderPlus size={14} />,
                     onSelect: () => handleAddFolder(''),
+                  },
+                  {
+                    label: 'Upload files',
+                    icon: <FileUp size={14} />,
+                    hint: 'One or many',
+                    onSelect: () => handleFileUploadClick(''),
+                  },
+                  {
+                    label: 'Upload folder',
+                    icon: <FolderUp size={14} />,
+                    hint: 'Keeps structure',
+                    onSelect: () => handleFolderUploadClick(''),
                   },
                 ]}
               />
