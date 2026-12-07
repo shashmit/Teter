@@ -244,6 +244,7 @@ body {
 
 .selection-download {
   flex: 1;
+  justify-content: flex-start;
   min-width: 0;
   height: 34px;
   padding: 0 12px;
@@ -674,6 +675,15 @@ body {
   color: var(--primary);
 }
 
+.btn-outline:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+  background: var(--bg-elevated);
+  border-color: var(--border);
+  color: var(--text-primary);
+}
+
 .btn-danger {
   height: 36px;
   padding: 0 16px;
@@ -800,6 +810,13 @@ body {
 .toolbar-path .is-current {
   color: var(--text-secondary);
   font-weight: 500;
+}
+
+.toolbar-meta {
+  flex-shrink: 0;
+  margin-left: 10px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 /* Tabs */
@@ -1193,38 +1210,6 @@ body {
   padding-left: var(--code-pad-x);
   color: var(--text-primary);
   overflow: auto;
-}
-
-/* Status bar: what the open file and the snippet hold, at a glance. */
-.status-bar {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  flex: none;
-  height: 28px;
-  padding: 0 14px;
-  border-top: 1px solid var(--border-light);
-  background: var(--bg-primary);
-  font-size: 11px;
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-}
-
-.status-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-variant-numeric: tabular-nums;
-}
-
-.status-item:first-child {
-  color: var(--text-secondary);
-  font-weight: 500;
-}
-
-.status-spacer {
-  flex: 1;
 }
 
 /* Hero */
@@ -1732,8 +1717,7 @@ body {
     display: inline-flex;
   }
 
-  .sidebar-resizer,
-  .status-bar {
+  .sidebar-resizer {
     display: none;
   }
 
